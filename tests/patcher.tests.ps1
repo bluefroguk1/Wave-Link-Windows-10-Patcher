@@ -156,3 +156,6 @@ if ($env:OS -eq 'Windows_NT') {
     }
 }
 Write-Host "All checks passed"
+
+# Otherwise the exit code of the tool that failed on purpose above would be reported
+exit 0
