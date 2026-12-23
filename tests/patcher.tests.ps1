@@ -74,8 +74,9 @@ if ($env:OS -eq 'Windows_NT') {
         
         Set-DataFolderLink $link $target
         Check 'an old data folder is renamed and linked' ((Get-Item $link).LinkType -eq 'Junction' -and (Test-Path (Join-Path $temp 'official_old_*\old.txt')))
+        Set-Content (Join-Path $target 'new.txt') 'new settings'
         Set-DataFolderLink $link $target
-        Check 'linking twice changes nothing' (@(Get-ChildItem $temp).Count -eq 3)
+        Check 'linking twice keeps the link and the settings' (@(Get-ChildItem $temp).Count -eq 3 -and (Test-Path (Join-Path $link 'new.txt')))
         
         $env:LOCALAPPDATA = Join-Path $temp 'local'
         $state = Join-Path $env:LOCALAPPDATA 'Packages\Old\LocalState'

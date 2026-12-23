@@ -757,15 +757,15 @@ function Set-DataFolderLink {
     
     $existing = Get-Item -LiteralPath $LinkPath -Force -ErrorAction SilentlyContinue
     if ($existing) {
-        if ($existing.LinkType -eq 'Junction' -and $existing.Target -contains $TargetPath) {
-            Write-Host "The directory junction already exists"
-            return
+        if ($existing.LinkType -eq 'Junction') {
+            # Only a link, so this never touches the files in the folder it points to
+            [System.IO.Directory]::Delete($LinkPath)
+        } else {
+            # Left over from another install. Rename it instead of deleting, it may hold old settings.
+            $renamed = "${LinkPath}_old_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+            [System.IO.Directory]::Move($LinkPath, $renamed)
+            Write-Host "Renamed an old Wave Link data folder to: $renamed" -ForegroundColor Yellow
         }
-        
-        # Left over from another install. Rename it instead of deleting, it may hold old settings.
-        $renamed = "${LinkPath}_old_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
-        [System.IO.Directory]::Move($LinkPath, $renamed)
-        Write-Host "Renamed an old Wave Link data folder to: $renamed" -ForegroundColor Yellow
     }
     
     New-Item -ItemType Junction -Path $LinkPath -Target $TargetPath -ErrorAction Stop | Out-Null
