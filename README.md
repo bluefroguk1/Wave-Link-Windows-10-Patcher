@@ -6,8 +6,9 @@ An automated PowerShell script to patch and install the Elgato Wave Link MSIX pa
 
 Before running the patcher, ensure you have the following:
 
-1. **Wave Link Installer**: Download the latest official package from the [Elgato Downloads Page](https://www.elgato.com/us/en/s/downloads).
-2. Previously the Windows SDK, Microsoft VCLibs, and Windows App Runtime were needed as well, but the script now handles installing them automatically.
+1. **Wave Link Installer**: Download the latest official package from the [Elgato Downloads Page](https://www.elgato.com/us/en/s/downloads). The script checks Elgato's signature and refuses modified copies.
+2. **64-bit Windows 10**, version 2004 or newer. Windows 11 is refused, as Elgato's own installer works there.
+3. Previously the Windows SDK, Microsoft VCLibs, and Windows App Runtime were needed as well, but the script now handles installing them automatically.
 
 ---
 
@@ -25,7 +26,7 @@ Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process
 
 The script will automatically patch the installer, install the program, and delete the temporary files upon completion.
 
-If it stops partway, fix the problem it reports and run the same command again. It picks up the remaining steps and restores any settings it backed up to `%LOCALAPPDATA%\WaveLinkPatcher`.
+If it stops partway, fix the problem it reports and run the same command again. It picks up the remaining steps and restores any settings it backed up to `%LOCALAPPDATA%\WaveLinkPatcher`. If Wave Link has saved newer settings since then, the backup stays in that folder instead.
 
 ---
 

@@ -1,0 +1,19 @@
+name: Tests
+on: push
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell # Windows PowerShell 5.1, which the patcher needs
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the tests against the real Wave Link installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $msix = Join-Path $env:RUNNER_TEMP 'wavelink.msix'
+          Invoke-WebRequest -UseBasicParsing -OutFile $msix -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.5/Stable/Elgato.WaveLink_3.5.0.5259_x64.msix'
+          .\tests\patcher.tests.ps1 -Installer $msix

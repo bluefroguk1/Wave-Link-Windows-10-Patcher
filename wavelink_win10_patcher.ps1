@@ -24,14 +24,9 @@ function Main {
     # Define the first param as a string
     param([string]$Path)
     
-    # Save user's error preference and set the script to stop on error (preference restored at end/fail)
-    $OldErrorAction = $ErrorActionPreference
+    # Stop on errors and hide progress bars. Both only apply inside this function.
     $ErrorActionPreference = 'Stop'
-    
-    # Save the user's progress display preference (preference restored at end/fail)
-    $OldProgressPreference = $ProgressPreference
     $ProgressPreference = 'SilentlyContinue'
-    
     
     # Init variables for later
     $oldPackage = $null
@@ -47,14 +42,14 @@ function Main {
         # Verify a param is given
         if ([string]::IsNullOrWhiteSpace($Path)) {
             Show-Usage
-            return
+            exit 1
         }
 
         # Make sure the file exists
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
             Write-Host "`n[ERROR] The file '$Path' does not exist or is invalid." -ForegroundColor Red
             Show-Usage
-            return
+            exit 1
         }
         
         # Resolve the path so it's properly passed to the elevated powershell and the SDK tools
@@ -65,6 +60,14 @@ function Main {
         if ($windowsVersion -lt [version]'10.0.19041.0') {
             throw "Windows 10 version 2004 (build 19041) or newer is required. This PC is on build $($windowsVersion.Build)."
         }
+        if ($windowsVersion -ge [version]'10.0.22000.0') {
+            throw "This PC runs Windows 11, which does not need this patcher. Use Elgato's own Wave Link installer instead."
+        }
+        
+        # Wave Link for Windows 10 is x64 only (the second variable is set when a 32-bit PowerShell is used)
+        if ('AMD64' -notin @($env:PROCESSOR_ARCHITECTURE, $env:PROCESSOR_ARCHITEW6432)) {
+            throw "This patcher only works on 64-bit Intel or AMD PCs."
+        }
         
         # Make sure this is ran as an administrator
         if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -74,20 +77,25 @@ function Main {
             
             # Pop up the UAC prompt and make sure they accepted
             try {
-                $escScriptPath = $PSCommandPath.Replace("'", "''")
-                $escInstallPath = $Path.Replace("'", "''")
-                
-                Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -Command ""& '$escScriptPath' '$escInstallPath'""" -Verb RunAs
+                Start-Process -FilePath "powershell.exe" -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" `"$Path`"" -Verb RunAs
             } catch {
                 Write-Host "`n[ERROR] Could not start an Administrator PowerShell: $_" -ForegroundColor Red
+                exit 1
             }
             
-            # A new admin powershell is either ran or not -- exit out
+            # The new admin powershell takes over from here
             return
         }
         
         # Packages install per user, so an admin prompt using another account would install for that account instead
         Assert-SameUserAsDesktop
+        
+        # The patched copy gets signed as trusted, so only accept an untouched installer from Elgato
+        Write-Host "Checking the installer's signature..."
+        Assert-ElgatoSignature $Path
+        
+        # An earlier run that failed, or an older version of this script, may have left its certificate trusted
+        Remove-PatcherCertificates
         
         # Create a temporary folder
         $tempDir = Join-Path $env:TEMP ("wavelink_patcher_" + [guid]::NewGuid().ToString("N"))
@@ -178,9 +186,12 @@ function Main {
             throw "This patcher needs the x64 Wave Link installer, but you provided the $($identity.GetAttribute('ProcessorArchitecture')) one"
         }
         
-        # Read the dependency versions this installer needs, and stop now if there are any we can't provide
+        # Read the dependency versions this installer needs, and stop now if any are missing that we can't provide
         $dependencies = Get-ManifestDependencies $manifest
-        $unknown = @($dependencies.Keys | Where-Object { $_ -notin @('Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.WindowsAppRuntime.2') })
+        $unknown = @($dependencies.Keys | Where-Object {
+            $_ -notin @('Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.WindowsAppRuntime.2') -and
+            -not (Get-InstalledDependency $_ $dependencies[$_])
+        })
         if ($unknown.Count -gt 0) {
             throw "This Wave Link version needs dependencies the patcher does not support yet: $($unknown -join ', ')"
         }
@@ -192,30 +203,18 @@ function Main {
         
         Write-Host "Checking for previously installed Wave Link installations..."
 
-        # If more than one Wave Link Package is installed
         $installed = @(Get-AppxPackage -Name 'Elgato.WaveLink' -ErrorAction Stop)
-        if ($installed.Count -gt 1) {
-            throw "More than one Wave Link package is installed. You need to remove the old versions. This patcher only handles single installs."
-        }
-
-        # If only one Wave Link install is found
-        if ($installed.Count -eq 1) {
-            $oldPackage = $installed[0]
-
-            Write-Host "Detected Wave Link Version: $($oldPackage.Version) ($($oldPackage.PackageFamilyName))" -ForegroundColor Yellow
-            
-            # Version checking
-            if ([version]$oldPackage.Version -gt $newVersion) {
-                throw "The version you have installed is newer than the one you are trying to install"
-            }
+        foreach ($package in $installed) {
+            Write-Host "Detected Wave Link Version: $($package.Version) ($($package.PackageFamilyName))" -ForegroundColor Yellow
         }
         
-        # Same version already installed: a previous run may have stopped after this point, so finish the remaining steps
-        $alreadyInstalled = $oldPackage -and [version]$oldPackage.Version -eq $newVersion
-        if ($alreadyInstalled) {
+        $action = Get-InstallAction $installed $newVersion
+        $oldPackage = $installed | Select-Object -First 1
+        
+        if ($action -eq 'Finish') {
             Write-Host "This version is already installed. Checking the remaining setup steps..." -ForegroundColor Yellow
         }
-            
+        
         # Close down problem programs
         Write-Host "Checking for problem programs to close..."
         CloseProblemPrograms
@@ -225,10 +224,8 @@ function Main {
         $vclibMin = $dependencies[$vclibName]
         $vclibPackage = Get-InstalledDependency $vclibName $vclibMin
         
-        # Install Microsoft VCLibs if needed and not found
-        if (-not $vclibMin) {
-            Write-Host "Microsoft VCLibs is not needed by this version"
-        } elseif ($vclibPackage) {
+        # Install Microsoft VCLibs if not found
+        if ($vclibPackage) {
             Write-Host "Detected Microsoft VCLibs $($vclibPackage.Version) ($($vclibPackage.Architecture))" -ForegroundColor Yellow
         } else {
             Write-Host "Microsoft VCLibs $vclibMin (X64) or newer is required." -ForegroundColor Red
@@ -275,10 +272,8 @@ function Main {
         $runtimeMin = $dependencies[$runtimeName]
         $appRuntime = Get-InstalledDependency $runtimeName $runtimeMin
             
-        # Install Windows App Runtime if needed and not found
-        if (-not $runtimeMin) {
-            Write-Host "Windows App Runtime 2 is not needed by this version"
-        } elseif ($appRuntime) {
+        # Install Windows App Runtime if not found
+        if ($appRuntime) {
             Write-Host "Detected Windows App Runtime $($appRuntime.Version) ($($appRuntime.Architecture))" -ForegroundColor Yellow
         } else {
             Write-Host "Windows App Runtime $runtimeMin or newer is required." -ForegroundColor Red
@@ -319,7 +314,7 @@ function Main {
             Write-Host "Windows App Runtime $($runtimePackage.Version) ($($runtimePackage.Architecture)) installed successfully" -ForegroundColor Green
         }
         
-        if (-not $alreadyInstalled) {
+        if ($action -ne 'Finish') {
             Write-Host "Patching the AppxManifest.xml..."
             
             # Lower the minimum Windows version and replace the publisher
@@ -339,8 +334,7 @@ function Main {
             Stop-WaveLink $oldPackage
         }
         
-        if (-not $alreadyInstalled) {
-            $cert = $null
+        if ($action -ne 'Finish') {
             try {
                 # Create a self-signed certificate
                 Write-Host "Creating signing certificate..."
@@ -357,9 +351,7 @@ function Main {
                 Write-Host "Importing the cert into TrustedPeople..."
                 Import-Certificate -FilePath $certCer -CertStoreLocation "Cert:\LocalMachine\TrustedPeople" | Out-Null
                 
-                # An older patched install has the same publisher, so Windows updates it in place and keeps its settings.
-                # Any other install has to be removed first.
-                if ($oldPackage -and $oldPackage.Publisher -ne 'CN=WaveLinkPatched') {
+                if ($action -eq 'Replace') {
                     Backup-Settings -PackageFamilyName $oldPackage.PackageFamilyName -BackupRoot $backupRoot -Destination $backupSettingsDir
                     
                     Write-Host "Removing old Wave Link installation..."
@@ -376,15 +368,8 @@ function Main {
                 Add-AppxPackage -Path $patchedInstaller -ForceApplicationShutdown -ErrorAction Stop
             } finally {
                 # Never leave the certificate trusted, even if something above failed
-                if ($cert) {
-                    Write-Host "Removing the imported certs..."
-                    Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -Force -ErrorAction Continue
-                    
-                    $trustedCert = "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)"
-                    if (Test-Path $trustedCert) {
-                        Remove-Item -Path $trustedCert -Force -ErrorAction Continue
-                    }
-                }
+                Write-Host "Removing the imported certs..."
+                Remove-PatcherCertificates
             }
         }
         
@@ -395,17 +380,8 @@ function Main {
         }
         
         # Restore backed up settings, including any left behind by an earlier run that failed
-        if (Test-Path -LiteralPath $backupSettingsDir) {
-            Write-Host "Restoring backed up settings files..."
-            
-            $newSettingsDir = Join-Path $env:LOCALAPPDATA ('Packages\' + $newPackage.PackageFamilyName)
-            
-            foreach ($folder in Get-ChildItem -LiteralPath $backupSettingsDir -Directory) {
-                Copy-Folder -Source $folder.FullName -Destination (Join-Path $newSettingsDir $folder.Name)
-            }
-            
-            Remove-Item -LiteralPath $backupSettingsDir -Recurse -Force
-        }
+        $newSettingsDir = Join-Path $env:LOCALAPPDATA ('Packages\' + $newPackage.PackageFamilyName)
+        Restore-Settings -BackupRoot $backupRoot -Source $backupSettingsDir -Destination $newSettingsDir -KeepNewer ($action -in @('Finish', 'Update'))
         
         Write-Host "Creating directory link to default Elgato Wave Link program data folder..."
         
@@ -542,7 +518,7 @@ function Main {
         Write-Host "`n[FATAL ERROR] Script execution halted: `n$_" -ForegroundColor Red
         
         if (Test-Path -LiteralPath $backupSettingsDir) {
-            Write-Host "`nYour settings are safe in: $backupSettingsDir`nThey will be restored the next time this script succeeds." -ForegroundColor Yellow
+            Write-Host "`nYour settings are safe in: $backupSettingsDir`nThey will be restored the next time this script succeeds, unless Wave Link has saved newer ones by then." -ForegroundColor Yellow
         }
         
         # If temp files exist, prompt use for deletion
@@ -561,10 +537,8 @@ function Main {
                 Write-Host "Temporary files were not deleted"
             }
         }
-    } finally {
-        # Restore the user's old error and progress display preferences
-        $ErrorActionPreference = $OldErrorAction
-        $ProgressPreference = $OldProgressPreference
+        
+        exit 1
     }
 }
 
@@ -589,6 +563,53 @@ function Assert-SameUserAsDesktop {
     if ($desktopSid -and $desktopSid -ne $currentSid) {
         throw "The Administrator prompt is using a different account than the one signed in to Windows. Wave Link would be installed for the wrong user. Sign in with an administrator account, or temporarily make this account an administrator, and try again."
     }
+}
+
+# Stop unless the installer is exactly as Elgato (Corsair) signed it
+function Assert-ElgatoSignature {
+    param([string]$Path)
+    
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid') {
+        throw "The installer's signature is not valid ($($signature.Status)). Download it again from Elgato's website. $($signature.StatusMessage)"
+    }
+    
+    $signer = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+    if ($signer -ne 'Corsair Memory, Inc.') {
+        throw "The installer was signed by '$signer', not by Elgato (Corsair Memory, Inc.). Download it from Elgato's website."
+    }
+}
+
+# Removes every certificate this patcher ever made, not only the one from this run
+function Remove-PatcherCertificates {
+    foreach ($store in @('Cert:\CurrentUser\My', 'Cert:\LocalMachine\TrustedPeople')) {
+        Get-ChildItem -Path $store |
+            Where-Object { $_.Subject -eq 'CN=WaveLinkPatched' } |
+            ForEach-Object { Remove-Item -LiteralPath $_.PSPath -DeleteKey -Force -ErrorAction Continue }
+    }
+}
+
+# Decides what to do about the Wave Link packages that are already installed
+function Get-InstallAction {
+    param([object[]]$Installed, [version]$NewVersion)
+    
+    if ($Installed.Count -eq 0) { return 'Install' }
+    if ($Installed.Count -gt 1) {
+        throw "More than one Wave Link package is installed. You need to remove the old versions. This patcher only handles single installs."
+    }
+    
+    $oldVersion = [version]$Installed[0].Version
+    if ($oldVersion -gt $NewVersion) {
+        throw "The version you have installed is newer than the one you are trying to install"
+    }
+    
+    # A previous run may have stopped after installing, so finish the remaining steps
+    if ($oldVersion -eq $NewVersion) { return 'Finish' }
+    
+    # An older patched install has the same publisher, so Windows updates it in place and keeps its settings.
+    # Any other install has to be removed first.
+    if ($Installed[0].Publisher -eq 'CN=WaveLinkPatched') { return 'Update' }
+    return 'Replace'
 }
 
 # Run an SDK tool quietly, but show what it said if it fails
@@ -703,6 +724,34 @@ function Backup-Settings {
     Move-Item -LiteralPath $partial -Destination $Destination
 }
 
+function Restore-Settings {
+    param([string]$BackupRoot, [string]$Source, [string]$Destination, [bool]$KeepNewer)
+    
+    if (-not (Test-Path -LiteralPath $Source)) { return }
+    
+    if ($KeepNewer) {
+        # 'Settings' is left out because Windows itself writes to it during an install
+        $backupTime = (Get-Item -LiteralPath $Source).LastWriteTime
+        $folders = @('LocalCache', 'LocalState', 'RoamingState') | ForEach-Object { Join-Path $Destination $_ }
+        $newer = Get-ChildItem -LiteralPath $folders -Recurse -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -gt $backupTime } |
+            Select-Object -First 1
+        
+        if ($newer) {
+            $kept = Join-Path $BackupRoot ('unrestored_' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+            Move-Item -LiteralPath $Source -Destination $kept
+            Write-Host "Wave Link has newer settings than an old backup, so the backup was not restored. It is kept in: $kept" -ForegroundColor Yellow
+            return
+        }
+    }
+    
+    Write-Host "Restoring backed up settings files..."
+    foreach ($folder in Get-ChildItem -LiteralPath $Source -Directory) {
+        Copy-Folder -Source $folder.FullName -Destination (Join-Path $Destination $folder.Name)
+    }
+    Remove-Item -LiteralPath $Source -Recurse -Force
+}
+
 function Set-DataFolderLink {
     param([string]$LinkPath, [string]$TargetPath)
     
@@ -723,25 +772,12 @@ function Set-DataFolderLink {
 }
 
 function Find-WinSDKFolder {
-    $rawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-    $arch = switch ($rawArch.ToLower()) {
-        "amd64"   { "x64" }
-        "arm64"   { "arm64" }
-        "x86"     { "x86" }
-        default   { $null }
-    }
-    
-    if (-not $arch) {
-        Write-Host "ERROR: Could not detect hardware architecture" -ForegroundColor Red
-        return $null
-    }
-
     $roots = @("C:\Program Files (x86)\Windows Kits\10\bin", "C:\Program Files\Windows Kits\10\bin")
     $foundFiles = foreach ($r in $roots) {
         if (Test-Path $r) {
             Get-ChildItem $r -Recurse -Filter 'makeappx.exe' -ErrorAction SilentlyContinue | 
                 Where-Object {
-                    $_.DirectoryName -match "\\\d+(\.\d+){3}\\$arch$" -and
+                    $_.DirectoryName -match "\\\d+(\.\d+){3}\\x64$" -and
                     (Test-Path (Join-Path $_.DirectoryName "signtool.exe"))
                 }
         }

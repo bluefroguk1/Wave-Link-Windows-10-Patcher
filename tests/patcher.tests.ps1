@@ -1,4 +1,7 @@
 # Checks the patcher's own logic without installing anything. Run: .\tests\patcher.tests.ps1
+# Add -Installer <path to the Wave Link .msix> to also check its signature and patch, repack and sign a copy of it.
+param([string]$Installer)
+
 $ErrorActionPreference = 'Stop'
 
 $errors = $null
@@ -41,6 +44,20 @@ $script:packages = @([pscustomobject]@{ Version = '2.10.0.0'; Architecture = 'X6
 Check 'runtime 2.10 counts as newer than 2.4' ((Get-InstalledDependency 'x' '2.4.0.0').Version -eq '2.10.0.0')
 Check 'runtime 2.10 is older than 2.11, and x86 is ignored' ($null -eq (Get-InstalledDependency 'x' '2.11.0.0'))
 
+function Test-Throws([scriptblock]$Code, [string]$Message) {
+    try { & $Code | Out-Null } catch { return "$_" -match $Message }
+    return $false
+}
+
+$official = [pscustomobject]@{ Version = '3.4.0.4650'; Publisher = 'CN="Corsair Memory, Inc.", C=US' }
+$ours = [pscustomobject]@{ Version = '3.4.0.4650'; Publisher = 'CN=WaveLinkPatched' }
+Check 'nothing installed means install' ((Get-InstallAction @() '3.5.0.5259') -eq 'Install')
+Check 'an older patched install is updated in place' ((Get-InstallAction @($ours) '3.5.0.5259') -eq 'Update')
+Check 'any other older install is replaced' ((Get-InstallAction @($official) '3.5.0.5259') -eq 'Replace')
+Check 'the same version only finishes the setup' ((Get-InstallAction @($ours) '3.4.0.4650') -eq 'Finish')
+Check 'a downgrade is refused' (Test-Throws { Get-InstallAction @($ours) '3.3.0.4529' } 'newer than')
+Check 'two installs are refused' (Test-Throws { Get-InstallAction @($ours, $official) '3.5.0.5259' } 'More than one')
+
 $new = '{"name":"Elgato Wave Link Driver New Installations","drivers":[{"version":"3.0.0.508"}]}'
 $main = '{"name":"Elgato Wave Link Driver","drivers":[{"version":"3.0.0.99"},{"version":"3.0.0.466"}]}'
 Check 'the driver Wave Link uses is preferred' ((Select-Driver ("{`"appDevices`":[$new,$main]}" | ConvertFrom-Json)).version -eq '3.0.0.466')
@@ -69,6 +86,66 @@ if ($env:OS -eq 'Windows_NT') {
         Check 'settings are backed up' (Test-Path (Join-Path $backup 'LocalState\a.json'))
         Backup-Settings 'Old' $root $backup
         Check 'an unrestored backup is kept' (Test-Path (Join-Path $root 'unrestored_*\LocalState\a.json'))
+        
+        # The backup from above, against a patched install whose settings are newer than it, then older
+        $live = Join-Path $temp 'live'
+        $liveFile = Join-Path $live 'LocalState\a.json'
+        New-Item -ItemType Directory -Path (Split-Path $liveFile) | Out-Null
+        Set-Content $liveFile 'live'
+        (Get-Item $liveFile).LastWriteTime = (Get-Date).AddHours(1)
+        Remove-Item (Join-Path $root 'unrestored_*') -Recurse -Force
+        Restore-Settings $root $backup $live $true
+        Check 'newer settings are not overwritten by an old backup' ((Get-Content $liveFile) -eq 'live')
+        Check 'the backup that was not restored is kept' (Test-Path (Join-Path $root 'unrestored_*\LocalState\a.json'))
+        Backup-Settings 'Old' $root $backup
+        (Get-Item $liveFile).LastWriteTime = (Get-Date).AddHours(-1)
+        Restore-Settings $root $backup $live $true
+        Check 'a newer backup is restored and then removed' ((Get-Content $liveFile) -eq '1' -and -not (Test-Path $backup))
+        
+        $unsigned = Join-Path $temp 'unsigned.msix'
+        Set-Content $unsigned 'not a real installer'
+        Check 'an unsigned installer is refused' (Test-Throws { Assert-ElgatoSignature $unsigned } 'signature is not valid')
+        Check 'a valid signature from someone else is refused' (Test-Throws { Assert-ElgatoSignature "$PSHOME\powershell.exe" } 'not by Elgato')
+        
+        # The elevated window uses -NoExit so errors stay readable. Curly quotes in the path must not break it.
+        $odd = Join-Path $temp "Kibble$([char]0x2019)s 'files'"
+        New-Item -ItemType Directory -Path $odd | Out-Null
+        $copy = Join-Path $odd 'patcher.ps1'
+        Copy-Item $script $copy
+        $out = 'Write-Output "still open"' | & powershell.exe -NoExit -NoProfile -ExecutionPolicy Bypass -File $copy (Join-Path $odd 'missing.msix')
+        Check 'the admin window stays open after an error' ("$out" -match 'does not exist' -and "$out" -match 'still open')
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $copy (Join-Path $odd 'missing.msix') | Out-Null
+        Check 'a failure returns exit code 1' ($LASTEXITCODE -eq 1)
+        
+        if ($Installer) {
+            Assert-ElgatoSignature $Installer
+            Check 'the real installer has a valid Elgato signature' $true
+            
+            $sdk = Find-WinSDKFolder
+            if (-not $sdk) { throw 'The Windows SDK is needed for -Installer' }
+            $files = Join-Path $temp 'msix'; $repacked = Join-Path $temp 'patched.msix'
+            Invoke-Tool "$sdk\makeappx.exe" @('unpack', '/p', $Installer, '/d', $files, '/o') 'Unpack failed'
+            $manifest = Join-Path $files 'AppxManifest.xml'
+            [IO.File]::WriteAllText($manifest, (Edit-Manifest ([IO.File]::ReadAllText($manifest))), [Text.Encoding]::UTF8)
+            Invoke-Tool "$sdk\makeappx.exe" @('pack', '/d', $files, '/p', $repacked, '/o') 'Repack failed'
+            try {
+                $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=WaveLinkPatched' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My'
+                Invoke-Tool "$sdk\signtool.exe" @('sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint, $repacked) 'Signing failed'
+                Check 'the installer can be patched, repacked and signed' ((Get-AuthenticodeSignature $repacked).SignerCertificate.Thumbprint -eq $cert.Thumbprint)
+                Check 'a repacked copy is refused as input' (Test-Throws { Assert-ElgatoSignature $repacked } 'signature is not valid')
+                
+                # Trusting a certificate needs an administrator, so only do that on the throwaway test machine
+                if ($env:CI) {
+                    $cer = Join-Path $temp 'test.cer'
+                    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+                    Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+                }
+            } finally {
+                Remove-PatcherCertificates
+            }
+            $left = @(Get-ChildItem 'Cert:\CurrentUser\My', 'Cert:\LocalMachine\TrustedPeople' | Where-Object Subject -eq 'CN=WaveLinkPatched')
+            Check 'no patcher certificate is left behind' ($left.Count -eq 0)
+        }
         
         $message = try { Invoke-Tool "$env:SystemRoot\System32\cmd.exe" @('/c', 'echo the reason& exit 5') 'Tool failed' } catch { "$_" }
         Check 'tool failures show the reason' ($message -match 'exit code 5' -and $message -match 'the reason')
