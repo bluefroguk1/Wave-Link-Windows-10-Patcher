@@ -17,3 +17,35 @@ jobs:
           $msix = Join-Path $env:RUNNER_TEMP 'wavelink.msix'
           Invoke-WebRequest -UseBasicParsing -OutFile $msix -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.5/Stable/Elgato.WaveLink_3.5.0.5259_x64.msix'
           .\tests\patcher.tests.ps1 -Installer $msix
+
+  install:
+    name: install (${{ matrix.version }})
+    # Server 2022 is build 20348: older than Windows 11, so the official installer is refused like on Windows 10
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [original, fork]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get bl4nk's original script
+        if: matrix.version == 'original'
+        uses: actions/checkout@v7
+        with:
+          ref: caa707f24be80357d029314e590c50a3edfcf3bf # last commit shared with bl4nk's repository
+          path: original
+      - name: Install, update and check Wave Link
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $old = Join-Path $env:RUNNER_TEMP 'wavelink-3.4.msix'
+          $new = Join-Path $env:RUNNER_TEMP 'wavelink-3.5.msix'
+          Invoke-WebRequest -UseBasicParsing -OutFile $old -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.4/Stable/Elgato.WaveLink_3.4.0.4650_x64.msix'
+          Invoke-WebRequest -UseBasicParsing -OutFile $new -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.5/Stable/Elgato.WaveLink_3.5.0.5259_x64.msix'
+          $fork = '${{ matrix.version }}' -eq 'fork'
+          $script = if ($fork) { '.\wavelink_win10_patcher.ps1' } else { '.\original\wavelink_win10_patcher.ps1' }
+          .\tests\install.tests.ps1 -Script $script -OldInstaller $old -NewInstaller $new -Rerun:$fork
