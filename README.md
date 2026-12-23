@@ -13,15 +13,19 @@ Before running the patcher, ensure you have the following:
 
 ## Usage Instructions
 
-1. Open **PowerShell** with **Administrator** privileges.
-2. Navigate to the folder containing `wavelink_win10_patcher.ps1`.
-3. Execute the script by passing the target path of your downloaded `.msix` file as a parameter:
+1. Put `wavelink_win10_patcher.ps1` and the **x64** Wave Link `.msix` in the same folder.
+2. Open the Start menu, search for **Windows PowerShell**, right-click it and choose **Run as administrator**. Use the same Windows account you want Wave Link installed for. PowerShell 7 is not supported.
+3. Go to the folder and run the script with the name of your `.msix` file, changing both to match yours:
 
 ```powershell
-.\wavelink_win10_patcher.ps1 "C:\Users\bl4nk\Desktop\Elgato.WaveLink_3.3.0.4529_x64.msix"
+cd "$env:USERPROFILE\Desktop"
+Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process
+.\wavelink_win10_patcher.ps1 ".\Elgato.WaveLink_3.5.0.5259_x64.msix"
 ```
 
 The script will automatically patch the installer, install the program, and delete the temporary files upon completion.
+
+If it stops partway, fix the problem it reports and run the same command again. It picks up the remaining steps and restores any settings it backed up to `%LOCALAPPDATA%\WaveLinkPatcher`.
 
 ---
 
