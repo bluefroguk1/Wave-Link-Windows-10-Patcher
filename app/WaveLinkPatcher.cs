@@ -156,7 +156,11 @@ class PatcherWindow : Form
         else
         {
             status.ForeColor = Color.Firebrick;
-            status.Text = "Not installed. " + FindReason();
+            // The script explains these codes at the top of Main
+            string result = ExitCode == 2 ? "Wave Link is installed, but the setup did not finish. Click Install Wave Link again.\n"
+                : ExitCode == 3 ? "Your old Wave Link was removed, but the new one is not installed yet. Click Install Wave Link again.\n"
+                : "Not installed. ";
+            status.Text = result + FindReason();
         }
     }
 

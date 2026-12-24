@@ -58,6 +58,14 @@ Check 'the same version only finishes the setup' ((Get-InstallAction @($ours) '3
 Check 'a downgrade is refused' (Test-Throws { Get-InstallAction @($ours) '3.3.0.4529' } 'newer than')
 Check 'two installs are refused' (Test-Throws { Get-InstallAction @($ours, $official) '3.5.0.5259' } 'More than one')
 
+$script:packages = @()
+Check 'packages this script can install are fine' (@(Get-UnavailableDependencies $deps).Count -eq 0)
+$tooNew = @{ 'Microsoft.VCLibs.140.00.UWPDesktop' = [version]'14.0.40000.0' }
+Check 'a package newer than the download is refused up front' ((Get-UnavailableDependencies $tooNew) -eq 'Microsoft.VCLibs.140.00.UWPDesktop 14.0.40000.0')
+Check 'an unknown package is refused up front' ((Get-UnavailableDependencies @{ Other = [version]'1.0' }) -eq 'Other 1.0')
+$script:packages = @([pscustomobject]@{ Version = '14.0.40000.0'; Architecture = 'X64' })
+Check 'a newer package that is already installed is fine' (@(Get-UnavailableDependencies $tooNew).Count -eq 0)
+
 $new = '{"name":"Elgato Wave Link Driver New Installations","drivers":[{"version":"3.0.0.508"}]}'
 $main = '{"name":"Elgato Wave Link Driver","drivers":[{"version":"3.0.0.99"},{"version":"3.0.0.466"}]}'
 Check 'the driver Wave Link uses is preferred' ((Select-Driver ("{`"appDevices`":[$new,$main]}" | ConvertFrom-Json)).version -eq '3.0.0.466')

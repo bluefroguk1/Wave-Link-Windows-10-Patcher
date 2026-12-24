@@ -84,7 +84,7 @@ public class AppControl
     }
     
     (& $find '^Install Wave Link$' 1).Click()
-    $status = (& $find '^(Done|Not installed)' 10).Text
+    $status = (& $find '^(Done|Not installed|Wave Link is installed, but|Your old)' 10).Text
     $details = & $find '^Wave Link Patcher \d' 11
     [AppControl]::SavePicture($app.MainWindowHandle, (Join-Path (Split-Path $Script) "$Picture.png"))
     
@@ -127,6 +127,9 @@ function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
     Start-Sleep -Seconds 15
     # Only shown, not checked: a server without sound or a normal desktop says little about a real PC
     Write-Host "Wave Link running: $(@(Get-Process | Where-Object { $_.Path -like '*Elgato.WaveLink*' }).Count -gt 0)"
+    Write-Host "SAVED FILES"
+    Get-ChildItem (Join-Path $packages $package.PackageFamilyName) -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Select-Object -First 150 | ForEach-Object { Write-Host "SAVED $($_.LastWriteTime.ToString('HH:mm:ss')) $($_.Length) $($_.FullName.Substring($packages.Length))" }
     return $package
 }
 
@@ -161,6 +164,18 @@ if ($Script -like '*.exe') {
     Check 'a failed run lets go of its lock' (([regex]::Matches($output, 'is not valid')).Count -eq 2 -and $output -notmatch 'already running')
 }
 
+# The driver is the last download, so without it Wave Link gets installed but the setup fails. Only for the app,
+# so that the script still shows a first install that works in one go.
+if ($Script -like '*.exe') {
+    $hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
+    $oldHosts = [IO.File]::ReadAllText($hosts)
+    [IO.File]::AppendAllText($hosts, "`r`n0.0.0.0 edge.elgato.com`r`n0.0.0.0 gc-updates.elgato.com`r`n")
+    $result = Invoke-Patcher 'No driver download' $OldInstaller
+    [IO.File]::WriteAllText($hosts, $oldHosts)
+    Clear-DnsClientCache
+    Check 'the app says that only the setup is unfinished' ($result.ExitCode -eq 2 -and $result.Status -match '^Wave Link is installed, but' -and (Get-AppxPackage -Name 'Elgato.WaveLink'))
+}
+
 $package = Install-WaveLink 'Install 3.4' $OldInstaller '3.4.0.4650'
 if ($package) {
     $setting = Join-Path $packages "$($package.PackageFamilyName)\LocalState\patcher_test.txt"
@@ -175,6 +190,48 @@ if ($package) {
     # Refused after unpacking, so this also shows that a late failure cleans up
     $result = Invoke-Patcher 'Downgrade' $OldInstaller
     Check 'a downgrade is refused and changes nothing' ($result.ExitCode -eq 1 -and $result.Status -match 'newer than' -and (Get-AppxPackage -Name 'Elgato.WaveLink').Version -eq '3.5.0.5259')
+}
+
+# Replace a copy from another patcher, and fail right after that copy is removed
+if ($Script -like '*.ps1') {
+    Write-Host "`n=== Prepare a copy from another patcher ==="
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+    $ast.EndBlock.Statements |
+        Where-Object { $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] } |
+        ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+    
+    $work = Join-Path $env:TEMP 'other_patcher'; $files = Join-Path $work 'files'; $other = Join-Path $work 'other.msix'; $cer = Join-Path $work 'other.cer'
+    New-Item -ItemType Directory -Path $files | Out-Null
+    $sdk = Find-WinSDKFolder
+    Invoke-Tool "$sdk\makeappx.exe" @('unpack', '/p', $OldInstaller, '/d', $files, '/o') 'Unpack failed'
+    $manifest = Join-Path $files 'AppxManifest.xml'
+    [IO.File]::WriteAllText($manifest, (Edit-Manifest ([IO.File]::ReadAllText($manifest))).Replace('CN=WaveLinkPatched', 'CN=OtherPatcher'), [Text.Encoding]::UTF8)
+    Invoke-Tool "$sdk\makeappx.exe" @('pack', '/d', $files, '/p', $other, '/o') 'Repack failed'
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=OtherPatcher' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My'
+    Invoke-Tool "$sdk\signtool.exe" @('sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint, $other) 'Signing failed'
+    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+    Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+    
+    Stop-WaveLink (Get-AppxPackage -Name 'Elgato.WaveLink')
+    Get-AppxPackage -Name 'Elgato.WaveLink' | Remove-AppxPackage
+    Add-AppxPackage -Path $other
+    $family = (Get-AppxPackage -Name 'Elgato.WaveLink').PackageFamilyName
+    Set-Content (Join-Path $packages "$family\LocalState\patcher_test.txt") 'other setting'
+    
+    $line = 'Write-Host "Installing the patched files..."'
+    $text = [IO.File]::ReadAllText($Script)
+    if (-not $text.Contains($line)) { throw 'The line to fail at has changed' }
+    $realScript = $Script
+    $Script = Join-Path $work 'fails.ps1'
+    [IO.File]::WriteAllText($Script, $text.Replace($line, "$line; throw 'TEST FAILURE'"))
+    $result = Invoke-Patcher 'Fail after removing the old copy' $NewInstaller
+    $Script = $realScript
+    Check 'a failed replacement says what happened and how to recover' ($result.ExitCode -eq 3 -and $result.Status -match 'Your old Wave Link was removed' -and $result.Status -match 'settings are safe in')
+    
+    $package = Install-WaveLink 'Try again' $NewInstaller '3.5.0.5259'
+    $setting = Join-Path $packages "$($package.PackageFamilyName)\LocalState\patcher_test.txt"
+    Check 'the settings come back when trying again' ((Test-Path $setting) -and (Get-Content $setting) -eq 'other setting')
+    Remove-Item $work -Recurse -Force
 }
 Check 'no temporary files are left behind' (-not (Test-Path (Join-Path $env:TEMP 'wavelink_*')))
 

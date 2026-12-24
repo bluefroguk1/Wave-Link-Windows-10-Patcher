@@ -34,6 +34,10 @@ function Main {
     $lock = $null
     $restartNeeded = $false
     
+    # The app reads this: 1 = nothing changed for the user, 2 = Wave Link is installed but the setup is not finished,
+    # 3 = the old Wave Link was removed and the new one is not installed
+    $failureCode = 1
+    
     # Settings backups live outside the temp folder so a failed run can never lose them
     $backupRoot = Join-Path $env:LOCALAPPDATA 'WaveLinkPatcher'
     $backupSettingsDir = Join-Path $backupRoot 'settings_backup'
@@ -149,6 +153,8 @@ function Main {
                 throw "Windows SDK installation failed with exit code $($success.ExitCode). Check the log at: $sdkLog"
             }
             
+            if ($success.ExitCode -eq 3010) { $restartNeeded = $true }
+            
             # Double check the install was successful
             $winsdk = Find-WinSDKFolder
             if (-not $winsdk) {
@@ -198,12 +204,9 @@ function Main {
         
         # Read the dependency versions this installer needs, and stop now if any are missing that we can't provide
         $dependencies = Get-ManifestDependencies $manifest
-        $unknown = @($dependencies.Keys | Where-Object {
-            $_ -notin @('Microsoft.VCLibs.140.00.UWPDesktop', 'Microsoft.WindowsAppRuntime.2') -and
-            -not (Get-InstalledDependency $_ $dependencies[$_])
-        })
-        if ($unknown.Count -gt 0) {
-            throw "This Wave Link version needs dependencies the patcher does not support yet: $($unknown -join ', ')"
+        $missing = @(Get-UnavailableDependencies $dependencies)
+        if ($missing.Count -gt 0) {
+            throw "This Wave Link version needs Microsoft packages that this patcher cannot install: $($missing -join ', '). Look for a newer version of the patcher, or use an older Wave Link."
         }
         
         # Get the version number we are trying to install
@@ -222,6 +225,7 @@ function Main {
         $oldPackage = $installed | Select-Object -First 1
         
         if ($action -eq 'Finish') {
+            $failureCode = 2
             Write-Host "This version is already installed. Checking the remaining setup steps..." -ForegroundColor Yellow
         }
         
@@ -368,6 +372,7 @@ function Main {
                     
                     Write-Host "Removing old Wave Link installation..."
                     Remove-AppxPackage -Package $oldPackage.PackageFullName -ErrorAction Stop
+                    $failureCode = 3
                     
                     # Check to make sure it was properly removed
                     if (Get-AppxPackage -Name 'Elgato.WaveLink' -ErrorAction Stop) {
@@ -390,6 +395,7 @@ function Main {
         if (-not $newPackage -or [version]$newPackage.Version -ne $newVersion) {
             throw "New version installation failed."
         }
+        $failureCode = 2
         
         # Restore backed up settings, including any left behind by an earlier run that failed
         $newSettingsDir = Join-Path $env:LOCALAPPDATA ('Packages\' + $newPackage.PackageFamilyName)
@@ -423,6 +429,7 @@ function Main {
         # If the driver is not found, download and install it
         if ($audioDriver) {
             Write-Host "Detected Elgato Audio Driver: $($audioDriver.DriverVersion)"
+            Write-Host "If Wave Link has no sound, uninstall 'Elgato Wave Link Driver' in Windows Settings, restart, and run this again to get the newest driver."
         } else {
             Write-Host "Elgato Audio Driver not found." -ForegroundColor Red
             Write-Host "Downloading and installing it now. This may take a few minutes..." -ForegroundColor Yellow
@@ -478,7 +485,7 @@ function Main {
                 throw "Elgato Wave Link Driver installation failed with Exit Code $($driverInstall.ExitCode). Check the log at: $driverLog"
             }
             
-            $restartNeeded = $driverInstall.ExitCode -eq 3010
+            if ($driverInstall.ExitCode -eq 3010) { $restartNeeded = $true }
             
             # Verify the driver was installed successfully
             $uninstallPaths = @(
@@ -510,7 +517,7 @@ function Main {
         }
         
         if ($restartNeeded) {
-            Write-Host "`nInstallation complete! Restart Windows to finish installing the audio driver, then open Wave Link." -ForegroundColor Green
+            Write-Host "`nInstallation complete! Restart Windows to finish the setup, then open Wave Link." -ForegroundColor Green
             return
         }
         
@@ -538,6 +545,12 @@ function Main {
     } catch {
         Write-Host "`n[FATAL ERROR] Script execution halted: `n$_" -ForegroundColor Red
         
+        if ($failureCode -eq 2) {
+            Write-Host "`nWave Link is installed, but the setup did not finish. Run this again with the same file to finish it." -ForegroundColor Yellow
+        } elseif ($failureCode -eq 3) {
+            Write-Host "`nYour old Wave Link was removed, but the new one could not be installed. Run this again with the same file. If that keeps failing, you can install your old version again." -ForegroundColor Yellow
+        }
+        
         if (Test-Path -LiteralPath $backupSettingsDir) {
             Write-Host "`nYour settings are safe in: $backupSettingsDir`nThey will be restored the next time this script succeeds, unless Wave Link has saved newer ones by then." -ForegroundColor Yellow
         }
@@ -555,7 +568,7 @@ function Main {
             }
         }
         
-        exit 1
+        exit $failureCode
     } finally {
         # The window may stay open, so let go of the lock now instead of when it closes
         if ($lock) { $lock.Dispose() }
@@ -651,6 +664,23 @@ function Get-ManifestDependencies {
         $result[$node.GetAttribute('Name')] = [version]$node.GetAttribute('MinVersion')
     }
     return $result
+}
+
+# Lists what is not installed and is newer than, or missing from, what this script can download
+function Get-UnavailableDependencies {
+    param([hashtable]$Needed)
+    
+    # Keep these the same as the downloads in Main
+    $available = @{
+        'Microsoft.VCLibs.140.00.UWPDesktop' = [version]'14.0.33728.0'
+        'Microsoft.WindowsAppRuntime.2'      = [version]'2.7.2.0'
+    }
+    foreach ($name in $Needed.Keys) {
+        $canInstall = $available.ContainsKey($name) -and $available[$name] -ge $Needed[$name]
+        if (-not $canInstall -and -not (Get-InstalledDependency $name $Needed[$name])) {
+            "$name $($Needed[$name])"
+        }
+    }
 }
 
 function Get-InstalledDependency {
