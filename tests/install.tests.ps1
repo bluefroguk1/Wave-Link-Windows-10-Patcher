@@ -29,7 +29,19 @@ function Invoke-App([string]$Installer, [string]$Picture) {
         if ($i -ge 60) { throw 'The app window did not open' }
         Start-Sleep -Milliseconds 500
     }
-    $find = { param($Id) $window.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($ui::AutomationIdProperty, $Id))) }
+    # The window can show up a moment before its buttons do
+    $find = {
+        param($Id)
+        $hasId = New-Object System.Windows.Automation.PropertyCondition($ui::AutomationIdProperty, $Id)
+        for ($i = 0; -not ($control = $window.FindFirst('Descendants', $hasId)); $i++) {
+            if ($i -ge 20) {
+                $seen = $window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.AutomationId)=$($_.Current.Name)" }
+                throw "The app window '$($window.Current.Name)' has no '$Id'. It has: $($seen -join ', ')"
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $control
+    }
     $click = { param($Id) (& $find $Id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
     
     & $click 'install'
