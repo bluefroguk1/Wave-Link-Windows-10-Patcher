@@ -85,7 +85,7 @@ public class AppControl
     
     (& $find '^Install Wave Link$' 1).Click()
     $status = (& $find '^(Done|Not installed)' 10).Text
-    $details = [AppControl]::All($app.MainWindowHandle) | Sort-Object { $_.Text.Length } -Descending | Select-Object -First 1
+    $details = & $find '^Wave Link Patcher \d' 11
     [AppControl]::SavePicture($app.MainWindowHandle, (Join-Path (Split-Path $Script) "$Picture.png"))
     
     (& $find '^Close$' 11).Click()
@@ -154,7 +154,10 @@ if ($Script -like '*.exe') {
     Check 'the details show the app version' ($result.Details -match '^Wave Link Patcher \d+\.\d+\.\d+')
 } else {
     # Someone who tries again in the same window must not be told that it is still running
-    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' 'C:\Windows\win.ini'; & '$Script' 'C:\Windows\win.ini'" | Out-String
+    $plain = Join-Path $env:TEMP 'fake.msix'
+    Copy-Item -LiteralPath $fake $plain
+    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' '$plain'; & '$Script' '$plain'" | Out-String
+    Write-Host "`n=== Twice in one window ===`n$output"
     Check 'a failed run lets go of its lock' (([regex]::Matches($output, 'is not valid')).Count -eq 2 -and $output -notmatch 'already running')
 }
 
