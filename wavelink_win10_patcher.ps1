@@ -780,11 +780,16 @@ function Restore-Settings {
     if (-not (Test-Path -LiteralPath $Source)) { return }
     
     if ($KeepNewer) {
-        # 'Settings' is left out because Windows itself writes to it during an install
+        # Only files with real settings count. Wave Link writes a log each time it opens and starts with an empty '{}'
+        # settings file, and Windows itself writes to 'Settings' during an install.
         $backupTime = (Get-Item -LiteralPath $Source).LastWriteTime
-        $folders = @('LocalCache', 'LocalState', 'RoamingState') | ForEach-Object { Join-Path $Destination $_ }
+        $folders = @('LocalState', 'RoamingState') | ForEach-Object { Join-Path $Destination $_ }
         $newer = Get-ChildItem -LiteralPath $folders -Recurse -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -gt $backupTime } |
+            Where-Object {
+                $_.LastWriteTime -gt $backupTime -and
+                $_.Length -gt 2 -and
+                $_.FullName -notmatch '\\LocalState\\Logs\\'
+            } |
             Select-Object -First 1
         
         if ($newer) {

@@ -152,6 +152,10 @@ class PatcherWindow : Form
             status.Text = log.Text.Contains("Restart Windows")
                 ? "Done. Restart Windows, then open Wave Link."
                 : "Done. Wave Link is installed.";
+            if (log.Text.Contains("backup was not restored"))
+            {
+                status.Text += "\nYour newer settings were kept. The details below show where the older backup is.";
+            }
         }
         else
         {

@@ -91,6 +91,7 @@ if ($env:OS -eq 'Windows_NT') {
         $root = Join-Path $env:LOCALAPPDATA 'WaveLinkPatcher'; $backup = Join-Path $root 'settings_backup'
         New-Item -ItemType Directory -Path $state | Out-Null
         Set-Content (Join-Path $state 'a.json') '1'
+        Set-Content (Join-Path $state 'Settings.json') 'old settings'
         Backup-Settings 'Old' $root $backup
         Check 'settings are backed up' (Test-Path (Join-Path $backup 'LocalState\a.json'))
         Backup-Settings 'Old' $root $backup
@@ -108,8 +109,15 @@ if ($env:OS -eq 'Windows_NT') {
         Check 'the backup that was not restored is kept' (Test-Path (Join-Path $root 'unrestored_*\LocalState\a.json'))
         Backup-Settings 'Old' $root $backup
         (Get-Item $liveFile).LastWriteTime = (Get-Date).AddHours(-1)
+        # What Wave Link writes when it is only opened, plus a cache file
+        foreach ($name in 'LocalState\Logs\new.log', 'LocalCache\new.bin', 'LocalState\Settings.json') {
+            $path = Join-Path $live $name
+            New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
+            [IO.File]::WriteAllText($path, $(if ($name -like '*.json') { '{}' } else { 'not a setting' }))
+            (Get-Item $path).LastWriteTime = (Get-Date).AddHours(1)
+        }
         Restore-Settings $root $backup $live $true
-        Check 'a newer backup is restored and then removed' ((Get-Content $liveFile) -eq '1' -and -not (Test-Path $backup))
+        Check 'only opening Wave Link does not stop a backup from being restored' ((Get-Content $liveFile) -eq '1' -and (Get-Content (Join-Path $live 'LocalState\Settings.json')) -eq 'old settings' -and -not (Test-Path $backup))
         
         $unsigned = Join-Path $temp 'unsigned.msix'
         Set-Content $unsigned 'not a real installer'

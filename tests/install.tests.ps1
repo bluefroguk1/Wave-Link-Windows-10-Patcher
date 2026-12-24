@@ -108,6 +108,7 @@ function Invoke-Patcher([string]$Step, [string]$Installer) {
 
 function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
     $result = Invoke-Patcher $Step $Installer
+    $script:lastStatus = $result.Status
     Check "${Step}: the script finishes" ($result.ExitCode -eq 0 -and $result.Details -match 'Installation complete')
     $package = Get-AppxPackage -Name 'Elgato.WaveLink'
     Check "${Step}: the patched version is installed" ($package.Version -eq $Version -and $package.Publisher -eq 'CN=WaveLinkPatched')
@@ -127,9 +128,6 @@ function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
     Start-Sleep -Seconds 15
     # Only shown, not checked: a server without sound or a normal desktop says little about a real PC
     Write-Host "Wave Link running: $(@(Get-Process | Where-Object { $_.Path -like '*Elgato.WaveLink*' }).Count -gt 0)"
-    Write-Host "SAVED FILES"
-    Get-ChildItem (Join-Path $packages $package.PackageFamilyName) -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Select-Object -First 150 | ForEach-Object { Write-Host "SAVED $($_.LastWriteTime.ToString('HH:mm:ss')) $($_.Length) $($_.FullName.Substring($packages.Length))" }
     return $package
 }
 
@@ -184,8 +182,14 @@ if ($package) {
     $null = Install-WaveLink 'Update to 3.5' $NewInstaller '3.5.0.5259'
     Check 'settings survive the update' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
     
+    # A forgotten backup that is older than the settings in use
+    $oldBackup = Join-Path $env:LOCALAPPDATA 'WaveLinkPatcher\settings_backup'
+    New-Item -ItemType Directory -Path "$oldBackup\LocalState" -Force | Out-Null
+    Set-Content "$oldBackup\LocalState\patcher_test.txt" 'old setting'
+    (Get-Item $oldBackup).LastWriteTime = (Get-Date).AddDays(-1)
     $null = Install-WaveLink 'Run again' $NewInstaller '3.5.0.5259'
     Check 'settings survive running it again' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
+    Check 'it says that the old backup was kept' ($lastStatus -match 'newer settings')
     
     # Refused after unpacking, so this also shows that a late failure cleans up
     $result = Invoke-Patcher 'Downgrade' $OldInstaller
