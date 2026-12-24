@@ -29,36 +29,34 @@ function Invoke-App([string]$Installer, [string]$Picture) {
         if ($i -ge 60) { throw 'The app window did not open' }
         Start-Sleep -Milliseconds 500
     }
-    # The window can show up a moment before its buttons do
+    # Finds a control by the text a person sees. The window can show up a moment before its buttons do.
     $find = {
-        param($Id)
-        $hasId = New-Object System.Windows.Automation.PropertyCondition($ui::AutomationIdProperty, $Id)
-        for ($i = 0; -not ($control = $window.FindFirst('Descendants', $hasId)); $i++) {
-            if ($i -ge 20) {
-                $seen = $window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { "$($_.Current.AutomationId)=$($_.Current.Name)" }
-                throw "The app window '$($window.Current.Name)' has no '$Id'. It has: $($seen -join ', ')"
-            }
+        param($Text)
+        for ($i = 0; $i -lt 20; $i++) {
+            $all = @($window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition))
+            $match = $all | Where-Object { $_.Current.Name -match $Text } | Select-Object -First 1
+            if ($match) { return $match }
             Start-Sleep -Milliseconds 500
         }
-        $control
+        throw "The app window has no '$Text'. It has: $(($all | ForEach-Object { $_.Current.Name }) -join ' | ')"
     }
-    $click = { param($Id) (& $find $Id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    $click = { param($Text) (& $find $Text).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
     
-    & $click 'install'
+    & $click '^Install Wave Link$'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         Start-Sleep -Seconds 1
-        $status = (& $find 'status').Current.Name
+        $status = (& $find '^(Ready|Installing|Done|Not installed)').Current.Name
         if ($timer.Elapsed.TotalMinutes -gt 10) { $app.Kill(); throw "The app did not finish: $status" }
     } until ($status -match '^(Done|Not installed)')
-    $details = (& $find 'log').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    $details = (& $find '^Details$').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
     
     $box = $window.Current.BoundingRectangle
     $bitmap = New-Object System.Drawing.Bitmap([int]$box.Width, [int]$box.Height)
     [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen([int]$box.X, [int]$box.Y, 0, 0, $bitmap.Size)
     $bitmap.Save((Join-Path (Split-Path $Script) "$Picture.png"))
     
-    & $click 'close'
+    & $click '^Close$'
     $app.WaitForExit()
     return [pscustomobject]@{ ExitCode = $app.ExitCode; Status = $status; Details = $details }
 }
