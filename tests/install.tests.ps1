@@ -19,46 +19,80 @@ function Check([string]$Name, [bool]$Ok) {
 
 # Clicks through the app's window. Returns the exit code, the status line and the details it showed.
 function Invoke-App([string]$Installer, [string]$Picture) {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-    $ui = [System.Windows.Automation.AutomationElement]
+    Add-Type -AssemblyName System.Drawing
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public class AppControl
+{
+    public IntPtr Handle;
+    public string Text;
+
+    delegate bool Found(IntPtr handle, IntPtr unused);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Found found, IntPtr unused);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr size, StringBuilder text);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr handle, int message, IntPtr a, IntPtr b);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr handle, out Rectangle edges);
+
+    public static AppControl[] All(IntPtr window)
+    {
+        var controls = new List<AppControl>();
+        EnumChildWindows(window, (handle, unused) =>
+        {
+            var text = new StringBuilder(200000);
+            SendMessage(handle, 0x000D /* WM_GETTEXT */, (IntPtr)text.Capacity, text);
+            controls.Add(new AppControl { Handle = handle, Text = text.ToString().Replace("&", "") });
+            return true;
+        }, IntPtr.Zero);
+        return controls.ToArray();
+    }
+
+    public void Click() { PostMessage(Handle, 0x00F5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero); }
+
+    public static void SavePicture(IntPtr window, string path)
+    {
+        Rectangle edges; // Windows fills this with left, top, right, bottom
+        GetWindowRect(window, out edges);
+        using (var picture = new Bitmap(edges.Width - edges.X, edges.Height - edges.Y))
+        using (var graphics = Graphics.FromImage(picture))
+        {
+            graphics.CopyFromScreen(edges.X, edges.Y, 0, 0, picture.Size);
+            picture.Save(path);
+        }
+    }
+}
+'@
     $app = Start-Process $Script -ArgumentList "`"$Installer`"" -PassThru
     $null = $app.Handle # without this, ExitCode stays empty
-    
-    $isApp = New-Object System.Windows.Automation.PropertyCondition($ui::ProcessIdProperty, $app.Id)
-    for ($i = 0; -not ($window = $ui::RootElement.FindFirst('Children', $isApp)); $i++) {
-        if ($i -ge 60) { throw 'The app window did not open' }
-        Start-Sleep -Milliseconds 500
-    }
-    # Finds a control by the text a person sees. The window can show up a moment before its buttons do.
-    $find = {
-        param($Text)
-        for ($i = 0; $i -lt 20; $i++) {
-            $all = @($window.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition))
-            $match = $all | Where-Object { $_.Current.Name -match $Text } | Select-Object -First 1
-            if ($match) { return $match }
-            Start-Sleep -Milliseconds 500
-        }
-        throw "The app window has no '$Text'. It has: $(($all | ForEach-Object { $_.Current.Name }) -join ' | ')"
-    }
-    $click = { param($Text) (& $find $Text).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-    
-    & $click '^Install Wave Link$'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        Start-Sleep -Seconds 1
-        $status = (& $find '^(Ready|Installing|Done|Not installed)').Current.Name
-        if ($timer.Elapsed.TotalMinutes -gt 10) { $app.Kill(); throw "The app did not finish: $status" }
-    } until ($status -match '^(Done|Not installed)')
-    $details = (& $find '^Details$').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
     
-    $box = $window.Current.BoundingRectangle
-    $bitmap = New-Object System.Drawing.Bitmap([int]$box.Width, [int]$box.Height)
-    [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen([int]$box.X, [int]$box.Y, 0, 0, $bitmap.Size)
-    $bitmap.Save((Join-Path (Split-Path $Script) "$Picture.png"))
+    # Waits for a control by the text a person sees, for at most the given number of minutes
+    $find = {
+        param($Text, $Minutes)
+        do {
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            $controls = if ($app.MainWindowHandle -ne [IntPtr]::Zero) { [AppControl]::All($app.MainWindowHandle) }
+            $control = $controls | Where-Object { $_.Text -match $Text } | Select-Object -First 1
+            if ($control) { return $control }
+        } until ($app.HasExited -or $timer.Elapsed.TotalMinutes -gt $Minutes)
+        $seen = ($controls | ForEach-Object { $_.Text }) -join ' | '
+        if (-not $app.HasExited) { $app.Kill() }
+        throw "The app never showed '$Text'. It showed: $seen"
+    }
     
-    & $click '^Close$'
-    $app.WaitForExit()
-    return [pscustomobject]@{ ExitCode = $app.ExitCode; Status = $status; Details = $details }
+    (& $find '^Install Wave Link$' 1).Click()
+    $status = (& $find '^(Done|Not installed)' 10).Text
+    $details = [AppControl]::All($app.MainWindowHandle) | Sort-Object { $_.Text.Length } -Descending | Select-Object -First 1
+    [AppControl]::SavePicture($app.MainWindowHandle, (Join-Path (Split-Path $Script) "$Picture.png"))
+    
+    (& $find '^Close$' 11).Click()
+    if (-not $app.WaitForExit(30000)) { $app.Kill(); throw 'The app did not close' }
+    return [pscustomobject]@{ ExitCode = $app.ExitCode; Status = $status; Details = $details.Text }
 }
 
 function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
