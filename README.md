@@ -12,7 +12,21 @@ Before running the patcher, ensure you have the following:
 
 ---
 
-## Usage Instructions
+## The Easy Way: the App
+
+`WaveLinkPatcher.exe` is a small window around the same script, for 64-bit Windows 10.
+
+1. Double-click `WaveLinkPatcher.exe` and click **Yes** when Windows asks for permission. Use the Windows account you want Wave Link installed for.
+2. Click **Choose file...** and pick the **x64** Wave Link `.msix` you downloaded from Elgato.
+3. Click **Install Wave Link** and wait until it says **Done**.
+
+The app is not signed, so Windows may show "Windows protected your PC". If you got it from this repository, click **More info**, then **Run anyway**.
+
+If it fails, click **Copy details** and include them when you ask for help. To build the app yourself, run `.\app\build.ps1`; it uses the compiler that comes with Windows.
+
+---
+
+## Usage Instructions (Script)
 
 1. Put `wavelink_win10_patcher.ps1` and the **x64** Wave Link `.msix` in the same folder.
 2. Open the Start menu, search for **Windows PowerShell**, right-click it and choose **Run as administrator**. Use the same Windows account you want Wave Link installed for. PowerShell 7 is not supported.

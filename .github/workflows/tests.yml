@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [original, fork]
+        version: [original, fork, app]
     defaults:
       run:
         shell: powershell
@@ -38,6 +38,9 @@ jobs:
         with:
           ref: caa707f24be80357d029314e590c50a3edfcf3bf # last commit shared with bl4nk's repository
           path: original
+      - name: Build the app
+        if: matrix.version == 'app'
+        run: .\app\build.ps1
       - name: Install, update and check Wave Link
         run: |
           $ErrorActionPreference = 'Stop'
@@ -46,6 +49,24 @@ jobs:
           $new = Join-Path $env:RUNNER_TEMP 'wavelink-3.5.msix'
           Invoke-WebRequest -UseBasicParsing -OutFile $old -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.4/Stable/Elgato.WaveLink_3.4.0.4650_x64.msix'
           Invoke-WebRequest -UseBasicParsing -OutFile $new -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.5/Stable/Elgato.WaveLink_3.5.0.5259_x64.msix'
-          $fork = '${{ matrix.version }}' -eq 'fork'
-          $script = if ($fork) { '.\wavelink_win10_patcher.ps1' } else { '.\original\wavelink_win10_patcher.ps1' }
-          .\tests\install.tests.ps1 -Script $script -OldInstaller $old -NewInstaller $new -Rerun:$fork
+          $script = switch ('${{ matrix.version }}') {
+            original { '.\original\wavelink_win10_patcher.ps1' }
+            fork     { '.\wavelink_win10_patcher.ps1' }
+            app      { '.\app\WaveLinkPatcher.exe' }
+          }
+          # The original refuses to run again for a version that is already installed
+          .\tests\install.tests.ps1 -Script $script -OldInstaller $old -NewInstaller $new -Rerun:('${{ matrix.version }}' -ne 'original')
+      - name: Keep pictures of the app window
+        if: always() && matrix.version == 'app'
+        uses: actions/upload-artifact@v7
+        with:
+          name: app-pictures
+          path: app/*.png
+      # Only an app that passed the test above gets this far
+      - name: Keep the tested app
+        if: matrix.version == 'app'
+        uses: actions/upload-artifact@v7
+        with:
+          path: app/WaveLinkPatcher.exe
+          archive: false
+          if-no-files-found: error

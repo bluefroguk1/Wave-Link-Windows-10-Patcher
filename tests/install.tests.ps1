@@ -1,4 +1,5 @@
 # Really installs Wave Link, so only run this on a throwaway PC: patches in an older version, then updates it.
+# $Script is the .ps1, or the app's .exe, which is then used through its window like a person would.
 # $Rerun also runs the update a second time, which the original script refuses to do.
 param(
     [Parameter(Mandatory)][string]$Script,
@@ -16,11 +17,53 @@ function Check([string]$Name, [bool]$Ok) {
     if ($Ok) { Write-Host "ok - $Name" } else { Write-Host "FAILED: $Name" -ForegroundColor Red; $script:failed += $Name }
 }
 
+# Clicks through the app's window. Returns the exit code, the status line and the details it showed.
+function Invoke-App([string]$Installer, [string]$Picture) {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    $ui = [System.Windows.Automation.AutomationElement]
+    $app = Start-Process $Script -ArgumentList "`"$Installer`"" -PassThru
+    $null = $app.Handle # without this, ExitCode stays empty
+    
+    $isApp = New-Object System.Windows.Automation.PropertyCondition($ui::ProcessIdProperty, $app.Id)
+    for ($i = 0; -not ($window = $ui::RootElement.FindFirst('Children', $isApp)); $i++) {
+        if ($i -ge 60) { throw 'The app window did not open' }
+        Start-Sleep -Milliseconds 500
+    }
+    $find = { param($Id) $window.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition($ui::AutomationIdProperty, $Id))) }
+    $click = { param($Id) (& $find $Id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    
+    & $click 'install'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Seconds 1
+        $status = (& $find 'status').Current.Name
+        if ($timer.Elapsed.TotalMinutes -gt 10) { $app.Kill(); throw "The app did not finish: $status" }
+    } until ($status -match '^(Done|Not installed)')
+    $details = (& $find 'log').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    
+    $box = $window.Current.BoundingRectangle
+    $bitmap = New-Object System.Drawing.Bitmap([int]$box.Width, [int]$box.Height)
+    [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen([int]$box.X, [int]$box.Y, 0, 0, $bitmap.Size)
+    $bitmap.Save((Join-Path (Split-Path $Script) "$Picture.png"))
+    
+    & $click 'close'
+    $app.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $app.ExitCode; Status = $status; Details = $details }
+}
+
 function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
     Write-Host "`n=== $Step ==="
-    # The empty line answers the script's question about temporary files if it fails
-    '' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script $Installer | Tee-Object -Variable output | Out-Host
-    $exitCode = $LASTEXITCODE
+    if ($Script -like '*.exe') {
+        $app = Invoke-App $Installer $Step
+        $output = $app.Details
+        $exitCode = $app.ExitCode
+        Write-Host "$output`n$($app.Status)"
+        Check "${Step}: the app says it is done" ($app.Status -like 'Done*')
+    } else {
+        # The empty line answers the script's question about temporary files if it fails
+        '' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script $Installer | Tee-Object -Variable output | Out-Host
+        $exitCode = $LASTEXITCODE
+    }
     
     Check "${Step}: the script finishes" ($exitCode -eq 0 -and "$output" -match 'Installation complete')
     $package = Get-AppxPackage -Name 'Elgato.WaveLink'
@@ -51,6 +94,16 @@ $message = try { Add-AppxPackage -Path $OldInstaller; 'installed' } catch { "$_"
 Write-Host $message
 Check 'Windows refuses the official installer' (-not (Get-AppxPackage -Name 'Elgato.WaveLink'))
 
+if ($Script -like '*.exe') {
+    $Script = (Resolve-Path $Script).ProviderPath
+    
+    $fake = Join-Path $env:TEMP "Kibble$([char]0x2019)s fake.msix"
+    Set-Content -LiteralPath $fake 'not a real installer'
+    $app = Invoke-App $fake 'Wrong file'
+    Write-Host $app.Status
+    Check 'the app explains why a wrong file is refused' ($app.Status -match "signature is not valid" -and $app.ExitCode -eq 1)
+}
+
 $package = Install-WaveLink 'Install 3.4' $OldInstaller '3.4.0.4650'
 if ($package) {
     $setting = Join-Path $packages "$($package.PackageFamilyName)\LocalState\patcher_test.txt"
@@ -63,6 +116,10 @@ if ($package) {
         $null = Install-WaveLink 'Run again' $NewInstaller '3.5.0.5259'
         Check 'settings survive running it again' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
     }
+}
+
+if ($Script -like '*.exe') {
+    Check 'the app leaves no temporary files' (-not (Test-Path (Join-Path $env:TEMP 'wavelink_app_*')))
 }
 
 if ($failed) { throw "$($failed.Count) checks failed" }
