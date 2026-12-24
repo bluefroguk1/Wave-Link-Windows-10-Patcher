@@ -66,9 +66,9 @@ class PatcherWindow : Form
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
-            Text = "1. Download Wave Link for Windows (x64) from elgato.com/downloads.\n" +
-                   "2. Choose the file you downloaded. Its name ends in .msix.\n" +
-                   "3. Click Install Wave Link. Wave Link will close if it is open."
+            Text = "1. Download Wave Link for Windows (x64) .msix file from elgato.com/downloads.\n" +
+                   "2. Choose the file you downloaded.\n" +
+                   "3. Click Install Wave Link."
         };
 
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
