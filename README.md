@@ -16,6 +16,8 @@ Before running the patcher, ensure you have the following:
 
 `WaveLinkPatcher.exe` is a small window around the same script, for 64-bit Windows 10.
 
+**Not yet tested on real Windows 10.** Automatic tests install Wave Link with it on Windows Server 2022, which is close but not the same. Back up your Wave Link settings first.
+
 1. Download `WaveLinkPatcher.exe` from the [latest release](https://github.com/bluefroguk1/Wave-Link-Windows-10-Patcher/releases/latest).
 2. Double-click it and click **Yes** when Windows asks for permission. Use the Windows account you want Wave Link installed for.
 3. Click **Choose file...** and pick the **x64** Wave Link `.msix` you downloaded from Elgato.
