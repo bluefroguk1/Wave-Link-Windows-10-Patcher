@@ -1,11 +1,9 @@
 # Really installs Wave Link, so only run this on a throwaway PC: patches in an older version, then updates it.
 # $Script is the .ps1, or the app's .exe, which is then used through its window like a person would.
-# $Rerun also runs the update a second time, which the original script refuses to do.
 param(
     [Parameter(Mandatory)][string]$Script,
     [Parameter(Mandatory)][string]$OldInstaller,
-    [Parameter(Mandatory)][string]$NewInstaller,
-    [switch]$Rerun
+    [Parameter(Mandatory)][string]$NewInstaller
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:CI) { throw 'This test changes the whole PC. Set $env:CI to 1 if this is a throwaway one.' }
@@ -95,21 +93,22 @@ public class AppControl
     return [pscustomobject]@{ ExitCode = $app.ExitCode; Status = $status; Details = $details.Text }
 }
 
-function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
+# Runs the script or the app. For the script, the status is simply everything it printed.
+function Invoke-Patcher([string]$Step, [string]$Installer) {
     Write-Host "`n=== $Step ==="
     if ($Script -like '*.exe') {
-        $app = Invoke-App $Installer $Step
-        $output = $app.Details
-        $exitCode = $app.ExitCode
-        Write-Host "$output`n$($app.Status)"
-        Check "${Step}: the app says it is done" ($app.Status -like 'Done*')
+        $result = Invoke-App $Installer $Step
     } else {
-        # The empty line answers the script's question about temporary files if it fails
-        '' | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script $Installer | Tee-Object -Variable output | Out-Host
-        $exitCode = $LASTEXITCODE
+        $details = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script $Installer | Out-String
+        $result = [pscustomobject]@{ ExitCode = $LASTEXITCODE; Status = $details; Details = $details }
     }
-    
-    Check "${Step}: the script finishes" ($exitCode -eq 0 -and "$output" -match 'Installation complete')
+    Write-Host "$($result.Details)`nStatus: $($result.Status.Trim().Split("`n")[-1])"
+    return $result
+}
+
+function Install-WaveLink([string]$Step, [string]$Installer, [string]$Version) {
+    $result = Invoke-Patcher $Step $Installer
+    Check "${Step}: the script finishes" ($result.ExitCode -eq 0 -and $result.Details -match 'Installation complete')
     $package = Get-AppxPackage -Name 'Elgato.WaveLink'
     Check "${Step}: the patched version is installed" ($package.Version -eq $Version -and $package.Publisher -eq 'CN=WaveLinkPatched')
     
@@ -138,14 +137,25 @@ $message = try { Add-AppxPackage -Path $OldInstaller; 'installed' } catch { "$_"
 Write-Host $message
 Check 'Windows refuses the official installer' (-not (Get-AppxPackage -Name 'Elgato.WaveLink'))
 
+$Script = (Resolve-Path $Script).ProviderPath
+
+$fake = Join-Path $env:TEMP "Kibble$([char]0x2019)s fake.msix"
+Set-Content -LiteralPath $fake 'not a real installer'
+$result = Invoke-Patcher 'Wrong file' $fake
+Check 'a wrong file is refused with a reason' ($result.ExitCode -eq 1 -and $result.Status -match 'is not valid')
+
+$isFirst = $false
+$lock = [System.Threading.Mutex]::new($true, 'Global\WaveLinkPatcher', [ref]$isFirst)
+$result = Invoke-Patcher 'Already running' $OldInstaller
+$lock.Dispose()
+Check 'a second copy is refused while one is running' ($isFirst -and $result.ExitCode -eq 1 -and $result.Status -match 'already running')
+
 if ($Script -like '*.exe') {
-    $Script = (Resolve-Path $Script).ProviderPath
-    
-    $fake = Join-Path $env:TEMP "Kibble$([char]0x2019)s fake.msix"
-    Set-Content -LiteralPath $fake 'not a real installer'
-    $app = Invoke-App $fake 'Wrong file'
-    Write-Host $app.Status
-    Check 'the app explains why a wrong file is refused' ($app.Status -match "signature is not valid" -and $app.ExitCode -eq 1)
+    Check 'the details show the app version' ($result.Details -match '^Wave Link Patcher \d+\.\d+\.\d+')
+} else {
+    # Someone who tries again in the same window must not be told that it is still running
+    $output = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$Script' 'C:\Windows\win.ini'; & '$Script' 'C:\Windows\win.ini'" | Out-String
+    Check 'a failed run lets go of its lock' (([regex]::Matches($output, 'is not valid')).Count -eq 2 -and $output -notmatch 'already running')
 }
 
 $package = Install-WaveLink 'Install 3.4' $OldInstaller '3.4.0.4650'
@@ -156,15 +166,14 @@ if ($package) {
     $null = Install-WaveLink 'Update to 3.5' $NewInstaller '3.5.0.5259'
     Check 'settings survive the update' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
     
-    if ($Rerun) {
-        $null = Install-WaveLink 'Run again' $NewInstaller '3.5.0.5259'
-        Check 'settings survive running it again' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
-    }
+    $null = Install-WaveLink 'Run again' $NewInstaller '3.5.0.5259'
+    Check 'settings survive running it again' ((Test-Path $setting) -and (Get-Content $setting) -eq 'my setting')
+    
+    # Refused after unpacking, so this also shows that a late failure cleans up
+    $result = Invoke-Patcher 'Downgrade' $OldInstaller
+    Check 'a downgrade is refused and changes nothing' ($result.ExitCode -eq 1 -and $result.Status -match 'newer than' -and (Get-AppxPackage -Name 'Elgato.WaveLink').Version -eq '3.5.0.5259')
 }
-
-if ($Script -like '*.exe') {
-    Check 'the app leaves no temporary files' (-not (Test-Path (Join-Path $env:TEMP 'wavelink_app_*')))
-}
+Check 'no temporary files are left behind' (-not (Test-Path (Join-Path $env:TEMP 'wavelink_*')))
 
 if ($failed) { throw "$($failed.Count) checks failed" }
 Write-Host "`nAll checks passed"

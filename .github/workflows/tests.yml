@@ -26,18 +26,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [original, fork, app]
+        version: [script, app]
     defaults:
       run:
         shell: powershell
     steps:
       - uses: actions/checkout@v7
-      - name: Get bl4nk's original script
-        if: matrix.version == 'original'
-        uses: actions/checkout@v7
-        with:
-          ref: caa707f24be80357d029314e590c50a3edfcf3bf # last commit shared with bl4nk's repository
-          path: original
       - name: Build the app
         if: matrix.version == 'app'
         run: .\app\build.ps1
@@ -49,13 +43,8 @@ jobs:
           $new = Join-Path $env:RUNNER_TEMP 'wavelink-3.5.msix'
           Invoke-WebRequest -UseBasicParsing -OutFile $old -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.4/Stable/Elgato.WaveLink_3.4.0.4650_x64.msix'
           Invoke-WebRequest -UseBasicParsing -OutFile $new -Uri 'https://edge.elgato.com/egc/windows/ewlw/3.5/Stable/Elgato.WaveLink_3.5.0.5259_x64.msix'
-          $script = switch ('${{ matrix.version }}') {
-            original { '.\original\wavelink_win10_patcher.ps1' }
-            fork     { '.\wavelink_win10_patcher.ps1' }
-            app      { '.\app\WaveLinkPatcher.exe' }
-          }
-          # The original refuses to run again for a version that is already installed
-          .\tests\install.tests.ps1 -Script $script -OldInstaller $old -NewInstaller $new -Rerun:('${{ matrix.version }}' -ne 'original')
+          $script = if ('${{ matrix.version }}' -eq 'app') { '.\app\WaveLinkPatcher.exe' } else { '.\wavelink_win10_patcher.ps1' }
+          .\tests\install.tests.ps1 -Script $script -OldInstaller $old -NewInstaller $new
       - name: Keep pictures of the app window
         if: always() && matrix.version == 'app'
         uses: actions/upload-artifact@v7

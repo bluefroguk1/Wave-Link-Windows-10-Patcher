@@ -105,8 +105,8 @@ if ($env:OS -eq 'Windows_NT') {
         
         $unsigned = Join-Path $temp 'unsigned.msix'
         Set-Content $unsigned 'not a real installer'
-        Check 'an unsigned installer is refused' (Test-Throws { Assert-ElgatoSignature $unsigned } 'signature is not valid')
-        Check 'a valid signature from someone else is refused' (Test-Throws { Assert-ElgatoSignature "$PSHOME\powershell.exe" } 'not by Elgato')
+        Check 'an unsigned installer is refused' (Test-Throws { Assert-Signature $unsigned 'x' 'Corsair Memory, Inc.' } 'is not valid')
+        Check 'a valid signature from someone else is refused' (Test-Throws { Assert-Signature "$PSHOME\powershell.exe" 'x' 'Corsair Memory, Inc.' } 'not from Corsair')
         
         # The elevated window uses -NoExit so errors stay readable. Curly quotes in the path must not break it.
         $odd = Join-Path $temp "Kibble$([char]0x2019)s 'files'"
@@ -119,8 +119,15 @@ if ($env:OS -eq 'Windows_NT') {
         Check 'a failure returns exit code 1' ($LASTEXITCODE -eq 1)
         
         if ($Installer) {
-            Assert-ElgatoSignature $Installer
+            Assert-Signature $Installer 'x' 'Corsair Memory, Inc.'
             Check 'the real installer has a valid Elgato signature' $true
+            
+            # The install test never downloads the SDK, because the test machine already has it
+            $sdkSetup = Join-Path $temp 'winsdksetup.exe'
+            $sdkUrl = [regex]::Match((Get-Content $script -Raw), "sdkUrl = '([^']+)'").Groups[1].Value
+            Invoke-WebRequest -Uri $sdkUrl -OutFile $sdkSetup -UseBasicParsing
+            Assert-Signature $sdkSetup 'x' 'Microsoft Corporation'
+            Check 'the Windows SDK download has a valid Microsoft signature' $true
             
             $sdk = Find-WinSDKFolder
             if (-not $sdk) { throw 'The Windows SDK is needed for -Installer' }
@@ -133,7 +140,7 @@ if ($env:OS -eq 'Windows_NT') {
                 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=WaveLinkPatched' -KeyUsage DigitalSignature -CertStoreLocation 'Cert:\CurrentUser\My'
                 Invoke-Tool "$sdk\signtool.exe" @('sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint, $repacked) 'Signing failed'
                 Check 'the installer can be patched, repacked and signed' ((Get-AuthenticodeSignature $repacked).SignerCertificate.Thumbprint -eq $cert.Thumbprint)
-                Check 'a repacked copy is refused as input' (Test-Throws { Assert-ElgatoSignature $repacked } 'signature is not valid')
+                Check 'a repacked copy is refused as input' (Test-Throws { Assert-Signature $repacked 'x' 'Corsair Memory, Inc.' } 'is not valid')
                 
                 # Trusting a certificate needs an administrator, so only do that on the throwaway test machine
                 if ($env:CI) {

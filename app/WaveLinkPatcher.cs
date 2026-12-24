@@ -14,6 +14,10 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Wave Link Patcher for Windows 10")]
 [assembly: AssemblyProduct("Wave Link Patcher for Windows 10")]
 
+// Raise both for every release
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
+
 static class Program
 {
     // An installer dropped onto the exe arrives as the first argument
@@ -125,6 +129,7 @@ class PatcherWindow : Form
     {
         SetRunning(true);
         log.Clear();
+        AddLine("Wave Link Patcher " + Application.ProductVersion);
         status.ForeColor = SystemColors.ControlText;
         status.Text = "Installing. This can take several minutes. Please leave this window open.";
 
@@ -229,8 +234,6 @@ class PatcherWindow : Form
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            // After a failure the script asks whether to delete its temporary files. An empty line keeps them.
-            process.StandardInput.WriteLine();
             process.StandardInput.Close();
             process.WaitForExit();
             return process.ExitCode;

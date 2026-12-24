@@ -31,6 +31,7 @@ function Main {
     # Init variables for later
     $oldPackage = $null
     $tempDir = $null
+    $lock = $null
     $restartNeeded = $false
     
     # Settings backups live outside the temp folder so a failed run can never lose them
@@ -90,9 +91,16 @@ function Main {
         # Packages install per user, so an admin prompt using another account would install for that account instead
         Assert-SameUserAsDesktop
         
+        # Two runs at once would remove each other's certificate halfway through an install
+        $isFirst = $false
+        $lock = [System.Threading.Mutex]::new($true, 'Global\WaveLinkPatcher', [ref]$isFirst)
+        if (-not $isFirst) {
+            throw "The patcher is already running in another window. Wait until that one has finished."
+        }
+        
         # The patched copy gets signed as trusted, so only accept an untouched installer from Elgato
         Write-Host "Checking the installer's signature..."
-        Assert-ElgatoSignature $Path
+        Assert-Signature -Path $Path -Name 'the Wave Link installer' -Signer 'Corsair Memory, Inc.'
         
         # An earlier run that failed, or an older version of this script, may have left its certificate trusted
         Remove-PatcherCertificates
@@ -125,6 +133,8 @@ function Main {
                 -Outfile $sdkInstaller `
                 -UseBasicParsing `
                 -ErrorAction stop
+            
+            Assert-Signature -Path $sdkInstaller -Name 'the Windows SDK download' -Signer 'Microsoft Corporation'
             
             # Run the installer
             $success = Start-Process `
@@ -290,6 +300,8 @@ function Main {
                 -UseBasicParsing `
                 -ErrorAction Stop
                 
+            Assert-Signature -Path $runtimeInstaller -Name 'the Windows App Runtime download' -Signer 'Microsoft Corporation'
+            
             # Run the installer
             $success = Start-Process `
                 -FilePath $runtimeInstaller `
@@ -451,6 +463,8 @@ function Main {
                 -UseBasicParsing `
                 -ErrorAction stop
                 
+            Assert-Signature -Path $driverInstaller -Name 'the audio driver download' -Signer 'Corsair Memory, Inc.'
+            
             # Install the driver
             $driverInstall = Start-Process `
                 -FilePath "$env:SystemRoot\System32\msiexec.exe" `
@@ -528,24 +542,23 @@ function Main {
             Write-Host "`nYour settings are safe in: $backupSettingsDir`nThey will be restored the next time this script succeeds, unless Wave Link has saved newer ones by then." -ForegroundColor Yellow
         }
         
-        # If temp files exist, prompt use for deletion
+        # Keep only the small logs. The unpacked and repacked installers are about 600 MB.
         if ($tempDir -and (Test-Path -LiteralPath $tempDir)) {
-            Write-Host "`nTemporary files folder: $tempDir" -ForegroundColor Yellow
+            Get-ChildItem -LiteralPath $tempDir -Force |
+                Where-Object { $_.Extension -ne '.log' } |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
             
-            $answer = Read-Host "Delete the temporary folder and all files inside it?`nType YES to delete or press enter to keep them"
-            if ($answer.Trim() -ieq 'YES') {
-                try {
-                    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction stop
-                    Write-Host "Temporary files deleted"
-                } catch {
-                    Write-Host "Could not delete the temporary files: $_" -ForegroundColor Yellow
-                }
+            if (Get-ChildItem -LiteralPath $tempDir -Force) {
+                Write-Host "`nLog files are in: $tempDir" -ForegroundColor Yellow
             } else {
-                Write-Host "Temporary files were not deleted"
+                Remove-Item -LiteralPath $tempDir -Force
             }
         }
         
         exit 1
+    } finally {
+        # The window may stay open, so let go of the lock now instead of when it closes
+        if ($lock) { $lock.Dispose() }
     }
 }
 
@@ -572,18 +585,18 @@ function Assert-SameUserAsDesktop {
     }
 }
 
-# Stop unless the installer is exactly as Elgato (Corsair) signed it
-function Assert-ElgatoSignature {
-    param([string]$Path)
+# Stop unless the file is exactly as the expected company signed it
+function Assert-Signature {
+    param([string]$Path, [string]$Name, [string]$Signer)
     
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid') {
-        throw "The installer's signature is not valid ($($signature.Status)). Download it again from Elgato's website."
+        throw "The signature of $Name is not valid ($($signature.Status)), so it may be damaged or changed. Try again with a new download."
     }
     
-    $signer = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
-    if ($signer -ne 'Corsair Memory, Inc.') {
-        throw "The installer was signed by '$signer', not by Elgato (Corsair Memory, Inc.). Download it from Elgato's website."
+    $actual = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+    if ($actual -ne $Signer) {
+        throw "The signature of $Name is from '$actual', not from $Signer. Try again with a new download."
     }
 }
 
