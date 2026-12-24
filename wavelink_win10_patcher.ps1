@@ -488,6 +488,13 @@ function Main {
         Write-Host "Removing the temporary files..."
         Remove-Item -Path $tempDir -Recurse -Force
         
+        # Only mention these: a failed run of the original script keeps its settings backup in there
+        $oldTempDirs = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'wavelink_patcher_*' -ErrorAction SilentlyContinue)
+        if ($oldTempDirs.Count -gt 0) {
+            Write-Host "`nEarlier failed runs left these folders behind. They may hold a backup of your settings, so check before deleting them:" -ForegroundColor Yellow
+            $oldTempDirs | ForEach-Object { Write-Host "  $($_.FullName)" -ForegroundColor Yellow }
+        }
+        
         if ($restartNeeded) {
             Write-Host "`nInstallation complete! Restart Windows to finish installing the audio driver, then open Wave Link." -ForegroundColor Green
             return
@@ -571,7 +578,7 @@ function Assert-ElgatoSignature {
     
     $signature = Get-AuthenticodeSignature -LiteralPath $Path
     if ($signature.Status -ne 'Valid') {
-        throw "The installer's signature is not valid ($($signature.Status)). Download it again from Elgato's website. $($signature.StatusMessage)"
+        throw "The installer's signature is not valid ($($signature.Status)). Download it again from Elgato's website."
     }
     
     $signer = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
